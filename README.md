@@ -1,130 +1,149 @@
-# hotd0g
+# M7C10
 
-## TLDR
+Technical jailed iOS file manager, container toolkit, and system-tweaking suite maintained by **iOSVN** ([iOSVNNews/M7C10](https://github.com/iOSVNNews/M7C10)).
 
-Hotd0g is a sandbox escape for iOS 15.0 to 27.3 (RC). (Note: as of writing, Hotd0g is a 0 day. This section will be updated once it is finally fixed.)
+[Tiếng Việt](README.vi.md) · [Third-Party Notices](THIRD_PARTY_NOTICES.md)
 
-Hotd0g can read and write the following roots and anything mobile owned under them (excluding Keychain, TCC and live Health):
+---
 
-- `/private/var/mobile/Containers`
-- `/private/var/mobile/Media`
-- `/private/var/mobile/Library`
+## Architecture & Access Backends
 
-`siriactionsd` coordinates running and syncing of shortcuts created in the Shortcuts application, among other Shortcuts-related auxiliary tasks. It runs as `mobile` but has a bunch of sandbox exceptions and exposes an XPC interface. It looked interesting enough so I decided to spend some of my time and tokens on it.
+M7C10 automatically selects the best available non-jailbreak access mechanism at runtime via `WQAccess` (`WQAccess.m`), `WQMCMBridge`, and `WQHotd0gBridge`:
 
-In the following I'll describe what I found while exploring VoiceShortcuts and how I managed to chain it with another bug in `PhotosFileProvider` to largely improve its impact.
+| Backend | Target iOS Range | Mechanism & Entry Point | Notes |
+| --- | --- | --- | --- |
+| **`worse_query`** | iOS `26.0 – 26.7.3`, `27.0 – 27.3 beta 1` | Exploits App Group sandbox query flags (`wq_query` / `WQWorseQueryPatchedBuild` in `WQAccess.m` & `WQAccessSafety.h`) | Requires App Group entitlement (`group.vn.iosvn.m7c10`) preserved during signing (AltStore / SideStore). Disabled automatically on iOS 27.3 beta 2+. |
+| **`MobileHouseArrest`** | iOS `26.x`, `27 beta 1–4` in this IPA | `WQMCMBridge.m` (`wq_set_mcm_hooks`) querying `ContainerManager` | Activates when signed with bundle ID `com.apple.mobile.MobileHouseArrest` (`wq_mcm_is_mobile_house_arrest`). The bridge code also supports older iOS releases, but this IPA requires iOS 26. Covers System Data & System Groups as well as App containers. |
+| **`hotd0g` / `blobswap`** | iOS `15.0 – 27.3` | `WQHotd0gBridge.m` (`wq_set_hotd0g_hooks`) connecting to `com.apple.siri.VoiceShortcuts.xpc` (`VCVoiceShortcutManagerXPCInterface`) to resolve forged `fp:` (`0x2070`) FileProvider bookmarks (`PhotosFileProvider` traversal + `com.apple.FileProvider.LocalStorage` `fid=<inode>` fallback) | Works alongside `worse_query` (and without an App Group). Unlocks `/private/var/mobile/Containers`, `/private/var/mobile/Media`, and `/private/var/mobile/Library` mobile-owned paths. Requires a FileProvider carrier bookmark (`Mobile Documents/com~apple~CloudDocs` or `File Provider Storage`) and a signing certificate with `com.apple.developer.siri` (free AltStore/SideStore certs without Siri entitlement fail with XPC `NSCocoaErrorDomain 4097`). |
+| **AirLift (Lockdown / AFC Bridge)** | In-app pairing requires iOS `27+`; device services are OS-dependent | `M7CAirliftBridge.h/.m` (`vendor/AirliftFFI/ios-arm64/libairlift_ffi.a`) + `AirliftTransportService.swift` | Runs the existing AirliftFFI RemotePairing host in-app over Local Network, without Local VPN. The resulting file is saved to AirLift's managed location; manual `.plist` / `.mobiledevicepairing` import is also supported. A pairing file does not grant root or guarantee every service/path is available. |
 
-## Background
+## iOS Support, Screenshots & Access Limits
 
-As you should know processes can mint a sandbox extension which it then consumes to access one specific path/file that's not available otherwise. One of the ways you can actually get one of these extensions is by resolving a bookmark. You give iOS a bookmark, it figures out what it points to and returns a URL with the sandbox extension.
+The current IPA requires iOS 26.0 or later. The documented access backends target iOS 26.0–26.7.3 and iOS 27.0–27.3 beta 1; direct in-app pairing requires iOS 27 or later. `worse_query` is not supported on iOS 27.3 beta 2 or later. These ranges depend on signing entitlements and the exact iOS build; compatibility outside them is unverified. The screenshots below show browsing on iOS 27.2.1.
 
-A bookmark (`NSURL` bookmark data) is a table of records. What actually matters for us is the FileProvider identifier:
+M7C10 can browse app containers and, when the matching backend and signing requirements are met, some App Groups and mobile-owned paths such as parts of `/private/var/mobile/Library`, `/Media`, and `/Containers`. This is not root access or unrestricted access to the whole filesystem. A listed directory does not guarantee every child can be read or changed; some system areas are read-only or remain blocked. `worse_query` requires the App Group entitlement, `hotd0g` requires a Siri-enabled signature and a File Provider carrier, and `MobileHouseArrest` requires its supported bundle ID/profile. AirLift requires pairing and compatible device services; pairing alone does not create a tunnel or elevate privileges.
 
-```
-fp:/<blob>/<provider>/<domain>/<item>
-fp:/<base64 HMAC>/com.apple.CloudDocs.iCloudDriveFileProvider/<domain UUID>/__fp/fs/fileID(58147)
-```
+These screenshots show M7C10 1.1.0 (2) browsing `/private/var/mobile/Library` on an iPhone 17 Pro Max (`iPhone18,2`) running iOS 27.2.1 (24B156). They document that path on this device; they do not mean every listed folder can be read or changed.
 
-`<blob>` is Apple's integrity check on the identifier, a per-app HMAC-SHA256 over the provider/domain/item. This surely works as intended...
+![M7C10 browsing Library on iOS 27.2.1](screenshots/M7C10-iOS-27.2.1-library-1.png)
 
-`<provider>` tells iOS what FileProvider owns that file.
+![More folders in Library on iOS 27.2.1](screenshots/M7C10-iOS-27.2.1-library-2.png)
 
-`<domain>` this field lets us pick which domain we want because a provider can serve more than one.
+### Search by bundle ID
 
-`<item>` is the file we actually want resolved and will become more interesting once we point it to where we want it :p
+Tap the search field in a folder and select **Bundle ID**. A partial ID such as `com.apple.io` matches the example filename `com.apple.IOExample.plist`. Folder search and the Apps tab also accept a pasted plist path. The search uses the current listing only. A domain inferred from a plist filename is a search alias and does not establish file ownership.
 
-## The bug
+When there are no direct matches, **Similar Bundle IDs** offers a separate list if a matching namespace has extra components before the last prefix. If the Show filter hides matches, **Show All** clears that filter and keeps your query.
 
-So how do we get something to resolve one of these for us? Back to `siriactionsd`.
+### Pairing status in M7C10
 
-`siriactionsd` vends the mach service `com.apple.siri.VoiceShortcuts.xpc` which exports the `VCVoiceShortcutManagerXPCInterface` with around 70 methods. Particularly interesting is `-[VCVoiceShortcutManagerAccessWrapper resolveBookmarkData:completion:]` which takes bookmark data from the caller, resolves it and returns an `FPSandboxingURLWrapper`.
+In **Tools → Pairing File**, **Starting** means the request is still pending. The screen reports a timeout after 30 seconds at startup. The confirmation and code screens each allow 2 minutes. **Stop waiting** discards late results.
 
-```objc
-- (void)resolveBookmarkData:(NSData *)bookmarkData
-                 completion:(void (^)(FPSandboxingURLWrapper *, NSError *))completion
-{
-    NSError *error = nil;
-    BOOL stale = NO;
-    NSURL *url = [NSURL URLByResolvingBookmarkData:bookmarkData
-                                           options:0
-                                     relativeToURL:nil
-                               bookmarkDataIsStale:&stale
-                                             error:&error];
-    if (!url) { completion(nil, error); return; }
+Confirmation in iOS is a manual step. **Pairing file saved** reports local file presence. It does not confirm a working connection.
 
-    [url startAccessingSecurityScopedResource];
-    NSFileCoordinator *coordinator = [NSFileCoordinator new];
-    [coordinator coordinateReadingItemAtURL:url options:0 error:&error byAccessor:^(NSURL *u) {
-        BOOL writable = [u wf_fileIsWritable];
-        FPSandboxingURLWrapper *wrapper =
-            [FPSandboxingURLWrapper wrapperWithURL:u readonly:!writable error:&error];
-        completion(wrapper, error);
-    }];
-}
-```
+Direct pairing requires iOS 27 or later and Local Network access; it does not use a Local VPN. Keep M7C10 open while pairing is active. The pairing file contains device credentials, so only share it with an app you trust. Changing or resetting the passcode can invalidate it. Creating the file does not establish an RSD tunnel or grant root access.
 
-Interestingly enough this method does not utilize the check that is used for all the other ones, the VCAccessSpecifier, whose allowFileBookmarksAccess property decides whether the calling app is allowed to resolve file bookmarks at all.
+### Inspect files in a certificate bundle
 
-Here is a comparison of the vulnerable `VCVoiceShortcutManagerAccessWrapper resolveBookmarkData:completion:` and the very similar but properly gated `resolveFilePath:workflowID:completion:`.
+In M7C10, browse to a folder the app can read and open the `.bundle` directory. Tap a certificate file to preview it, or long-press and choose **Open As → Text / Image** for PEM/XML or **Hex Viewer** for binary DER. On iPhone, view installed root certificates at **Settings → General → About → Certificate Trust Settings**. M7C10 shows raw contents only; it does not parse X.509 fields, build certificate chains, or validate trust. iOS may block some system folders.
 
-```objc
-- (void)resolveFilePath:(NSString *)path
-             workflowID:(NSString *)workflowID
-             completion:(void (^)(FPSandboxingURLWrapper *, NSError *))completion
-{
-    if (![self.accessSpecifier allowFileBookmarksAccess]) {
-        completion(nil, [NSError vc_voiceShortcutErrorWithCode:1011 reason:@"Access was denied"]);
-        return;
-    }
+> **System Areas & Performance Safeguards:**
+> - `WQAccess.m` skips legacy full-inode scans when `worse_query` is patched/unavailable and `hotd0g` directory enumeration (`wq_hotd0g_enumerate_dir`) is active, and uses `ENOENT` parent checks + bounded `kMaxGrants` (`192`) LRU handle caching with `gGrantLock` released across slow fallback grants.
+> - System Data (`/private/var/containers/Data/System`) and System Groups (`MobileGestalt`, `Supervision`, read-only `InstallCoordination`) unlock on iOS 27 (`wq_system_areas_reachable`) or when `MobileHouseArrest` is active.
 
-    NSError *error = nil;
-    NSData *bookmark = [[WFDatabase defaultDatabase]
-                          bookmarkDataForWorkflowID:workflowID
-                                               path:[path stringByStandardizingPath]
-                                              error:&error];
-    if (!bookmark) { completion(nil, error); return; }
+---
 
-    BOOL stale = NO;
-    NSURL *url = [NSURL URLByResolvingBookmarkData:bookmark.bookmarkData
-                                           options:0
-                                     relativeToURL:nil
-                               bookmarkDataIsStale:&stale
-                                             error:&error];
-    if (!url) { completion(nil, error); return; }
+## Key Modules & Capabilities
 
-    [url startAccessingSecurityScopedResource];
-    NSFileCoordinator *coordinator = [NSFileCoordinator new];
-    [coordinator coordinateReadingItemAtURL:url options:0 error:&error byAccessor:^(NSURL *u) {
-        BOOL writable = [u wf_fileIsWritable];
-        FPSandboxingURLWrapper *wrapper =
-            [FPSandboxingURLWrapper wrapperWithURL:u readonly:!writable error:&error];
-        completion(wrapper, error);
-    }];
-}
+### Core File & Container Manager (`WQ*`)
+- **Container & Root Browser (`main.m`, `WQAccess.m`, `WQApps.m`):** Browse `App Data`, `App Groups`, `Extension Data`, `VPN Data`, `Internal Daemons`, `Mobile Home` (`/private/var/mobile`), `Media` (`/private/var/mobile/Media`), plus `App Bundles` and `System Data` when reachable. Includes synthesized child fallback in `Mobile Home` if parent `opendir` is sandbox-denied while sub-roots are accessible.
+- **Data Vault & Safe Mutation (`WQAccess.m`, `WQTrash.m`, `WQSQLiteSave.m`):** Atomic backups/restores for App Data & App Groups, Cache Cleaner, safe soft-delete & restore (`Recently Deleted`), and durable pre-write staging.
+- **Inspectors & Editors:** Plist (`WQPlistEditor.m`), Hex (`WQHexViewer.m`), SQLite (`WQSQLiteViewer.m`), Syntax-highlighted text (`WQSyntax.m`), Media streaming (`WQMediaStream.m`), Archive extraction/compression (`WQArchive.m`), Wi-Fi Web Server (`WQWebServer.m`, `WQSharing.m`), and Shortcuts Intents (`WQShortcuts.swift`).
+- **Live Multilingual UI (`WQLocalization.h/.m`, `Localization.swift`, `M7CHost.swift`):** Ships 44 `.lproj` localizations (`en`, `vi`, `zh-Hans`, etc.) and updates both UIKit (`WQReloadLanguage` + `WQLanguageDidChangeNotification`) and SwiftUI (`M7CLanguageObserver`) live in-app without restarting or exiting.
+
+### Tweaks, Patches, Wallpapers & AirLift (`M7C/`)
+- **Patches (`PatchProjectsView.swift`, `DevicePatchService.swift`, `PatchDraftCoordinator.swift`):** `.3105` container file-replacement packages with optional encryption keys, durable original backups, rollback, plus **Share Code (`3105:...`) / `threeoneosfive://import?url=...` link** import & copy.
+- **Wallpaper Lab (`WallpaperLabView.swift`, `WallpaperInstaller.swift`, `wallpaper_zip.c`):** `.tendies` PosterBoard wallpaper installation, preference refresh, and stock restore.
+- **Dialer Themes (`DialerThemeView.swift`, `DialerThemeService.swift`):** `.passthm` keypad artwork backup/apply/restore (defaults to `TelephonyUI-10` on iOS 27).
+- **System Tweaks (`SystemTweaksView.swift`, `SystemTweaksService.swift`, `MobileGestaltLayout.swift`, `RespringHelper.swift`):**
+  - MobileGestalt `Device Subtype`, `Model Name`, `CacheData` presets, and raw `CacheExtra` dictionary editor with SHA-256 baseline backup/restore.
+  - Configuration Profiles (`Lock Screen Footnote`, `Supervision` toggle + Organization Name).
+  - Unified **NeoSpring** / AirLift `respringBestAvailable()` helper (`RespringHelper.swift`).
+- **AirLift Tweaks (`AirLiftTweaksView.swift`, `AppleWalletService.swift`, `CallRecordingSilenceService.swift`, `FeatureFlagsService.swift`):**
+  - Pairing Manager (`PairingFileView.swift`, `AirliftTransportService.swift`) with in-app RemotePairing through AirliftFFI, automatic save to AirLift's managed location, optional export, manual `.plist`/`.mobiledevicepairing` import, Grappa token generation (`ALGetGrappaToken`), and syslog/respring diagnostics.
+  - **Apple Wallet (`AppleWalletService.swift`):** Custom card artwork (`FrontFace`, `PlaceHolder`, `Preview`, retina toggle, `pass.json`) deployed to `/var/mobile/Library/Passes/Cards`.
+  - **Silence Call Recording (`CallRecordingSilenceService.swift`):** Backs up original tones from `/var/mobile/Library/CallServices/Greetings/default` with SHA-256 manifests and deploys silent `.caf`/`.m4a` tones (`Resources/AirLift/`).
+  - **Feature Flags (`FeatureFlagsService.swift`):** Curated + custom `/var/preferences/FeatureFlags/Global.plist` manager with safe backup/restore.
+
+---
+
+## Repository Structure
+
+```text
+M7C10/
+├── main.m                      # UIKit Prism & Classic UI, browser, Settings, live language switch
+├── WQAccess.{h,m}, WQCore.{h,m}# Sandbox extension engine, container discovery, safe IO, backups
+├── WQHotd0gBridge.{h,m}        # hotd0g VoiceShortcuts + FileProvider bookmark escape backend
+├── WQMCMBridge.{h,m}           # MobileHouseArrest ContainerManager fallback backend
+├── WQLocalization.{h,m}        # Dynamic runtime localization reload + 44 .lproj tables
+├── M7C/
+│   ├── Engine/                 # Swift services (AirLift, Wallet, CallSilence, FeatureFlags, Tweaks, Patch, Wallpaper, Dialer)
+│   ├── Host/                   # ObjC/Swift bridges, including the AirliftFFI pairing wrapper
+│   └── UI/                     # SwiftUI screens, including AirLiftTweaksView and PairingFileView
+├── Resources/AirLift/          # Bundled silent greeting tones & Wallet placeholder assets
+├── vendor/AirliftFFI/ios-arm64 # Prebuilt libairlift_ffi.a + airlift.h headers
+├── icons/                      # 1024x1024 AppIcon variants (default, dark, tinted) compiled into Assets.car
+├── build.sh                    # Compiles C/ObjC/Swift + AppIntents + actool icons and signs M7C10.ipa
+└── tests/run_all_tests.sh      # Full macOS host C/ObjC/Swift test suites, Python localization/policy tests & arm64 checks
 ```
 
-It differs in two ways, it looks up the bookmark in `WFDatabase` by `workflowID` instead of taking it from the caller and it checks `allowFileBookmarksAccess` first and returns an error when the caller isn't allowed.
+---
 
-It looks like Apple just forgot to add the check LOL.
+## Build, Testing & Installation
 
-On top of that `siriactionsd` also resolves the blob on a path that never actually checks it, so we can keep a real blob, swap the provider and item to anything, and it will still resolve.
+### CI & Local Build (`macOS` + `Xcode`)
+Every push to `main` triggers `.github/workflows` on `macos-26`, running `tests/run_all_tests.sh` and `build.sh` before publishing `M7C10.ipa` to Releases:
 
-## Escalation
+```bash
+./tests/run_all_tests.sh   # C/ObjC regression binaries, M7CEngineTests, localization parity (44 .lproj), policy & arm64 link checks
+./build.sh                 # Produces build/M7C10.ipa with AppIntents metadata, Assets.car icons, and entitlements.plist
+```
 
-The obvious first target were iCloud containers but I wanted more impact and the ability to read the apps real data and not just iCloud data containers.
+### Installing on iPhone
+1. Download from [Releases](https://github.com/iOSVNNews/M7C10/releases):
+   - **`M7C10.ipa`** — for **AltStore / SideStore** (preserves the App Group entitlement `group.vn.iosvn.m7c10` needed for `worse_query`).
+2. Or sign with `com.apple.mobile.MobileHouseArrest` where `MobileHouseArrest` is supported.
 
-This is where `PhotosFileProvider` comes into the equation, it is vulnerable to a path traversal out of its own tree into `/private/var/mobile/Containers` and `/private/var/mobile/Media`. The only thing that actually limits us here are its own sandbox grants. So by changing the provider to `PhotosFileProvider` and setting the item to `<item> = ../../../../Data/Application` we now have read and write to the containers of other apps!
+### Sign M7C10 so `hotd0g` receives the Siri entitlement
 
-The same forge also works with `LocalStorage`. We can hand it an item like `fid=<inode>` and it resolves the inode and returns the file. For this we use `fsgetpath`, it turns an inode into its real path and back, so we can now also access `/private/var/mobile/Library`.
+`hotd0g` requires both the app signature and its provisioning profile to authorize `com.apple.developer.siri`. Free AltStore/SideStore certificates do not provide it. A profile that has Siri while the app signature omits it is not enough; the release IPA declares only the App Group by default.
 
-I could not figure out if the impact here can be further improved. Feel free to let me know on Discord @lostfnm or submit a PR :)
+1. Prepare a matching `.p12` and `.mobileprovision` for the same Bundle ID, with `com.apple.developer.siri = true`. To keep `worse_query`, the profile must also authorize `group.vn.iosvn.m7c10`.
+2. In **ESign → Settings → Import certificate and provisioning profile**, import both files.
+3. Import `M7C10.ipa`, select that certificate/profile, then add Siri in the signer's **Custom Entitlements** options. Use [entitlements-hotd0g.plist](entitlements-hotd0g.plist) as a template if the signer accepts an entitlement plist. Keep the Bundle ID matched to the profile, then sign and install the app directly.
+4. Open M7C10's Log. The diagnostic should show `siri=1`. If it shows `siri=0` or XPC error `4097`, the profile or signature did not provide Siri. If your ESign build cannot edit custom entitlements, use a signer that can; merely choosing a Siri-capable profile does not add that entitlement to the app.
 
-## Notes to Apple
+Initialize iCloud Drive / **File Provider Storage** in Files for `hotd0g` / `blobswap`. iOS still restricts some other folders.
 
-I really didn't want to drop this as a 0 day. I know the risks that come with releasing it before it is fixed, but your actions force me to do it.
+---
 
-I found and reported this vulnerability on 24/07/2026, that's FIVE months ago! Since then it looks like nothing has happened, the report hasn't moved and the Fall 2026 fix estimate just disappeared one day.
+## Upstream Forks, Acknowledgments & Credits
 
-I have not shared this exploit with anyone, yet at least two different people also have it in hand. I wanted to just get a bounty and go down the good path, but I cannot do that anymore. I know that I will not receive a payout if anyone releases this publicly before it's patched, and I will also get no recognition if I am not first to release it.
+Thank you to all the developers, security researchers, and open-source projects whose work made **M7C10** possible. **M7C10** is maintained by **iOSVN** ([iOSVNNews/M7C10](https://github.com/iOSVNNews/M7C10)) under **GNU GPL v3.0 or later** and builds directly on / integrates code and research from:
 
-If your system would still award researchers who reported issues first, instead of screwing all of us over, I wouldn't be forced to drop it as a 0 day.
+| Project / Author | Repository | Contribution to M7C10 |
+| --- | --- | --- |
+| **WQ Files** — *kolbicz* | [kolbicz/WQFiles](https://github.com/kolbicz/WQFiles) | Base file/container browser architecture, `WQAccess` / `WQApps` / `WQTrash` / editors, Prism & Classic UI, localization framework |
+| **3105** — *YangJiii* | [YangJiiii/3105](https://github.com/YangJiiii/3105) | `.3105` Patch engine, share link scheme & UI, `.tendies` Wallpaper Lab, GitHub-dark `DesignSystem` & `M7C` Swift UI integration |
+| **hotd0g** — *Simon Münch (lostfnm)* | [lostfnm/hotd0g](https://github.com/lostfnm/hotd0g) | Original iOS 15.0–27.3 RC sandbox escape (`VoiceShortcuts.xpc` + bookmark `0x2070` serializer + `PhotosFileProvider` traversal + `LocalStorage` `fid=`) |
+| **blobswap** — *roooot* | [rooootdev/blobswap](https://github.com/rooootdev/blobswap) | Minimal `blobswap` PoC (`PhotosFileProvider` traversal & `0x2070` `fpid` bookmark mutation for iOS 17.0–27.3) |
+| **blobswap (Logging & Guide)** — *YangJiii* | [YangJiiii/blobswap](https://github.com/YangJiiii/blobswap) | In-app diagnostics logging model & `com.apple.developer.siri` Esign signing documentation explaining VoiceShortcuts XPC `4097` |
+| **worse_query** — *Taj C (forcequit)* | [forcequitOS/worse_query](https://github.com/forcequitOS/worse_query) | iOS 26.0–27.3 beta 1 sandbox container token technique |
+| **EnsWilde** — *nguyenls3005-cell* | [nguyenls3005-cell/EnsWilde](https://github.com/nguyenls3005-cell/EnsWilde) | MobileGestalt layout/CacheExtra editor, Config Tweaks, Dialer `.passthm` themes, AirLift tweaks (Apple Wallet, Silence Call Recording, Feature Flags), NeoSpring (`@neonmodder123` & `@skadz108`) |
+| **FilzaSlop** — *0xjohnnydev* | [0xjohnnydev/FilzaSlop](https://github.com/0xjohnnydev/FilzaSlop) | `InstallCoordination` read-only path & **MobileHouseArrest** ContainerManager bridge patterns |
+| **FilzaJailedDS** — *34306* | [34306/FilzaJailedDS](https://github.com/34306/FilzaJailedDS) | Filza-style jailed container workflow references & Mobile/Media/Containers access integration |
+| **KAMUI** — *murk-sus* | [murk-sus](https://github.com/murk-sus) | Kernel / sandbox exploration references credited in `M7CAboutView` |
+| **Pocket Poster / Nugget** — *leminlimez* | [leminlimez/Pocket-Poster](https://github.com/leminlimez/Pocket-Poster) | `.tendies` PosterBoard wallpaper package format |
+| **Open Sans** | SIL OFL 1.1 (`Fonts/OFL.txt`) | Bundled UI & code typography |
+
+See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for full license terms and copyright headers.

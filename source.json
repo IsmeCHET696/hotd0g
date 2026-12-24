@@ -1,0 +1,51 @@
+{
+  "name": "M7C10",
+  "identifier": "vn.iosvn.m7c10.source",
+  "subtitle": "WQ Files, 3105, keypad themes and VPN data for iOS 26 and 27",
+  "description": "AltStore / SideStore source for M7C10 by iOSVN, with .3105 patches, .tendies wallpapers, .passthm keypad themes and read-only InstallCoordination browsing.",
+  "iconURL": "https://raw.githubusercontent.com/iOSVNNews/m7c10/main/icons/AppIcon1024.png",
+  "website": "https://github.com/iOSVNNews/m7c10",
+  "tintColor": "#1E8FC7",
+  "featuredApps": [
+    "vn.iosvn.m7c10"
+  ],
+  "apps": [
+    {
+      "name": "M7C10",
+      "bundleIdentifier": "vn.iosvn.m7c10",
+      "developerName": "iOSVN",
+      "subtitle": "File manager, patches, wallpapers and keypad themes",
+      "localizedDescription": "Browse, back up and edit app data, VPN containers and system groups; apply .3105 patches, .tendies wallpapers and .passthm phone keypad themes on iOS 26 to 27.3 beta 1. No jailbreak. Needs an App Group signer such as AltStore or SideStore.",
+      "iconURL": "https://raw.githubusercontent.com/iOSVNNews/m7c10/main/icons/AppIcon1024.png",
+      "tintColor": "#1E8FC7",
+      "category": "utilities",
+      "versions": [
+        {
+          "version": "1.1.0",
+          "buildVersion": "2",
+          "date": "2026-12-11",
+          "size": 0,
+          "downloadURL": "https://github.com/iOSVNNews/m7c10/releases/latest/download/M7C10.ipa",
+          "localizedDescription": "New look: dark GitHub colors, Open Sans, flat screens, new icon.",
+          "minOSVersion": "26.0"
+        },
+        {
+          "version": "1.0.0",
+          "buildVersion": "1",
+          "date": "2026-12-11",
+          "size": 0,
+          "downloadURL": "https://github.com/iOSVNNews/m7c10/releases/download/v1.0.0/M7C10.ipa",
+          "localizedDescription": "First M7C10 build.",
+          "minOSVersion": "26.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [
+          "com.apple.security.application-groups"
+        ],
+        "privacy": {}
+      }
+    }
+  ],
+  "news": []
+}
